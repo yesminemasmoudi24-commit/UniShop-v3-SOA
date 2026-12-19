@@ -1,0 +1,40 @@
+# =====================================================================
+# UniShop v3 - Orchestrateur BPMN (Camunda 7 embarqué dans Spring Boot)
+# =====================================================================
+server:
+  port: ${PORT:8090}   # 8080 Tomcat (v1), 8081 autre application, 8082 API UniShop (v2)
+
+spring:
+  application:
+    name: unishop-soa
+  # Base du moteur Camunda (pas celle de UniShop) : fichier H2 dans le dossier du projet
+  datasource:
+    url: jdbc:h2:file:./camunda-db;DB_CLOSE_ON_EXIT=FALSE
+    username: sa
+    password: ""
+  h2:
+    console:
+      enabled: true    # http://localhost:8090/h2-console (tables ACT_*)
+
+camunda:
+  bpm:
+    # Compte d'administration des applications web (comme demo/demo dans le TP)
+    admin-user:
+      id: demo
+      password: demo
+      first-name: Demo
+      last-name: Admin
+    # Filtre Tasklist affichant toutes les tâches
+    filter:
+      create: Toutes les tâches
+    # Historique complet : chaque appel de service est visible dans Cockpit
+    history-level: full
+
+# Adresse des services Web UniShop (API REST de l'évaluation 2)
+unishop:
+  api:
+    url: ${UNISHOP_API_URL:http://localhost:8082}
+
+logging:
+  level:
+    tn.unishop: INFO

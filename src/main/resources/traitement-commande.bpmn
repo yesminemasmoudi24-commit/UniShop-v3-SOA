@@ -1,0 +1,296 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  xmlns:camunda="http://camunda.org/schema/1.0/bpmn"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                  id="Definitions_UniShop"
+                  targetNamespace="http://unishop.tn/bpmn"
+                  exporter="UniShop v3" exporterVersion="3.0.0">
+
+  <bpmn:process id="traitement-commande" name="Traitement d'une commande UniShop" isExecutable="true"
+                camunda:historyTimeToLive="180">
+
+    <bpmn:documentation>Orchestration des services Web UniShop (API REST v2) : disponibilité, commande, validation humaine, confirmation, expédition ou annulation.</bpmn:documentation>
+
+    <!-- ============================ Démarrage ============================ -->
+    <bpmn:startEvent id="StartEvent_Commande" name="Nouvelle commande">
+      <bpmn:extensionElements>
+        <camunda:formData>
+          <camunda:formField id="nom" label="Nom du client" type="string">
+            <camunda:validation><camunda:constraint name="required" /></camunda:validation>
+          </camunda:formField>
+          <camunda:formField id="email" label="E-mail du client" type="string">
+            <camunda:validation><camunda:constraint name="required" /></camunda:validation>
+          </camunda:formField>
+          <camunda:formField id="produitId" label="Identifiant du produit (1 à 4)" type="long" defaultValue="2">
+            <camunda:validation><camunda:constraint name="required" /><camunda:constraint name="min" config="1" /></camunda:validation>
+          </camunda:formField>
+          <camunda:formField id="quantite" label="Quantité" type="long" defaultValue="1">
+            <camunda:validation><camunda:constraint name="required" /><camunda:constraint name="min" config="1" /></camunda:validation>
+          </camunda:formField>
+        </camunda:formData>
+      </bpmn:extensionElements>
+      <bpmn:outgoing>Flow_Start_Verifier</bpmn:outgoing>
+    </bpmn:startEvent>
+
+    <!-- ===================== Service 1 : disponibilité ===================== -->
+    <bpmn:serviceTask id="Task_VerifierDisponibilite" name="Vérifier la disponibilité"
+                      camunda:asyncBefore="true" camunda:delegateExpression="${verifierDisponibiliteDelegate}">
+      <bpmn:documentation>GET /api/produits/{id} et GET /api/produits/{id}/disponibilite?quantite=n</bpmn:documentation>
+      <bpmn:extensionElements>
+        <camunda:failedJobRetryTimeCycle>R3/PT10S</camunda:failedJobRetryTimeCycle>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Start_Verifier</bpmn:incoming>
+      <bpmn:outgoing>Flow_Verifier_Gateway</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:exclusiveGateway id="Gateway_Disponible" name="Quantité disponible ?">
+      <bpmn:incoming>Flow_Verifier_Gateway</bpmn:incoming>
+      <bpmn:outgoing>Flow_Disponible_Oui</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Disponible_Non</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <bpmn:endEvent id="EndEvent_StockInsuffisant" name="Commande refusée : stock insuffisant">
+      <bpmn:incoming>Flow_Disponible_Non</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- ===================== Service 2 : enregistrement ===================== -->
+    <bpmn:serviceTask id="Task_EnregistrerCommande" name="Enregistrer la commande"
+                      camunda:asyncBefore="true" camunda:delegateExpression="${enregistrerCommandeDelegate}">
+      <bpmn:documentation>POST /api/commandes (réserve le stock dans UniShop)</bpmn:documentation>
+      <bpmn:extensionElements>
+        <camunda:failedJobRetryTimeCycle>R3/PT10S</camunda:failedJobRetryTimeCycle>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Disponible_Oui</bpmn:incoming>
+      <bpmn:outgoing>Flow_Enregistrer_Valider</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <!-- ===================== Tâche humaine : validation ===================== -->
+    <bpmn:userTask id="Task_ValiderCommande" name="Valider la commande" camunda:candidateGroups="gestionnaires">
+      <bpmn:documentation>Un gestionnaire (groupe gestionnaires, ex. john) accepte ou rejette la commande dans Tasklist.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <camunda:formData>
+          <camunda:formField id="commandeId" label="Commande n°" type="long">
+            <camunda:validation><camunda:constraint name="readonly" /></camunda:validation>
+          </camunda:formField>
+          <camunda:formField id="nom" label="Client" type="string">
+            <camunda:validation><camunda:constraint name="readonly" /></camunda:validation>
+          </camunda:formField>
+          <camunda:formField id="produitNom" label="Produit" type="string">
+            <camunda:validation><camunda:constraint name="readonly" /></camunda:validation>
+          </camunda:formField>
+          <camunda:formField id="quantite" label="Quantité" type="long">
+            <camunda:validation><camunda:constraint name="readonly" /></camunda:validation>
+          </camunda:formField>
+          <camunda:formField id="montantTotal" label="Montant total" type="string">
+            <camunda:validation><camunda:constraint name="readonly" /></camunda:validation>
+          </camunda:formField>
+          <camunda:formField id="approuvee" label="Valider la commande (cocher) ou la rejeter (laisser vide)" type="boolean" defaultValue="false" />
+        </camunda:formData>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Enregistrer_Valider</bpmn:incoming>
+      <bpmn:outgoing>Flow_Valider_Gateway</bpmn:outgoing>
+    </bpmn:userTask>
+
+    <bpmn:exclusiveGateway id="Gateway_Validee" name="Commande validée ?">
+      <bpmn:incoming>Flow_Valider_Gateway</bpmn:incoming>
+      <bpmn:outgoing>Flow_Validee_Oui</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Validee_Non</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+
+    <!-- ===================== Services 3 et 4 : confirmer, expédier ===================== -->
+    <bpmn:serviceTask id="Task_ConfirmerCommande" name="Confirmer la commande"
+                      camunda:asyncBefore="true" camunda:delegateExpression="${changerStatutDelegate}">
+      <bpmn:documentation>PATCH /api/commandes/{id}/statut CONFIRMEE</bpmn:documentation>
+      <bpmn:extensionElements>
+        <camunda:inputOutput>
+          <camunda:inputParameter name="statutCible">CONFIRMEE</camunda:inputParameter>
+        </camunda:inputOutput>
+        <camunda:failedJobRetryTimeCycle>R3/PT10S</camunda:failedJobRetryTimeCycle>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Validee_Oui</bpmn:incoming>
+      <bpmn:outgoing>Flow_Confirmer_Expedier</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:serviceTask id="Task_ExpedierCommande" name="Expédier la commande"
+                      camunda:asyncBefore="true" camunda:delegateExpression="${changerStatutDelegate}">
+      <bpmn:documentation>PATCH /api/commandes/{id}/statut EXPEDIEE</bpmn:documentation>
+      <bpmn:extensionElements>
+        <camunda:inputOutput>
+          <camunda:inputParameter name="statutCible">EXPEDIEE</camunda:inputParameter>
+        </camunda:inputOutput>
+        <camunda:failedJobRetryTimeCycle>R3/PT10S</camunda:failedJobRetryTimeCycle>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Confirmer_Expedier</bpmn:incoming>
+      <bpmn:outgoing>Flow_Expedier_Fin</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="EndEvent_Expediee" name="Commande expédiée">
+      <bpmn:incoming>Flow_Expedier_Fin</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- ===================== Service 5 : annulation (compensation) ===================== -->
+    <bpmn:serviceTask id="Task_AnnulerCommande" name="Annuler la commande"
+                      camunda:asyncBefore="true" camunda:delegateExpression="${changerStatutDelegate}">
+      <bpmn:documentation>PATCH /api/commandes/{id}/statut ANNULEE : UniShop remet les articles en stock.</bpmn:documentation>
+      <bpmn:extensionElements>
+        <camunda:inputOutput>
+          <camunda:inputParameter name="statutCible">ANNULEE</camunda:inputParameter>
+        </camunda:inputOutput>
+        <camunda:failedJobRetryTimeCycle>R3/PT10S</camunda:failedJobRetryTimeCycle>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Validee_Non</bpmn:incoming>
+      <bpmn:outgoing>Flow_Annuler_Fin</bpmn:outgoing>
+    </bpmn:serviceTask>
+
+    <bpmn:endEvent id="EndEvent_Annulee" name="Commande annulée">
+      <bpmn:incoming>Flow_Annuler_Fin</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- ============ Erreurs métier renvoyées par les services (4xx) ============ -->
+    <bpmn:boundaryEvent id="Boundary_ErreurVerification" name="Erreur du service" attachedToRef="Task_VerifierDisponibilite">
+      <bpmn:outgoing>Flow_ErreurVerification</bpmn:outgoing>
+      <bpmn:errorEventDefinition id="ErrorDef_Verification" camunda:errorCodeVariable="codeErreur" camunda:errorMessageVariable="messageErreur" />
+    </bpmn:boundaryEvent>
+
+    <bpmn:boundaryEvent id="Boundary_ErreurEnregistrement" name="Erreur du service" attachedToRef="Task_EnregistrerCommande">
+      <bpmn:outgoing>Flow_ErreurEnregistrement</bpmn:outgoing>
+      <bpmn:errorEventDefinition id="ErrorDef_Enregistrement" camunda:errorCodeVariable="codeErreur" camunda:errorMessageVariable="messageErreur" />
+    </bpmn:boundaryEvent>
+
+    <bpmn:endEvent id="EndEvent_RefuseeService" name="Commande refusée par UniShop">
+      <bpmn:incoming>Flow_ErreurVerification</bpmn:incoming>
+      <bpmn:incoming>Flow_ErreurEnregistrement</bpmn:incoming>
+    </bpmn:endEvent>
+
+    <!-- ============================ Flux ============================ -->
+    <bpmn:sequenceFlow id="Flow_Start_Verifier" sourceRef="StartEvent_Commande" targetRef="Task_VerifierDisponibilite" />
+    <bpmn:sequenceFlow id="Flow_Verifier_Gateway" sourceRef="Task_VerifierDisponibilite" targetRef="Gateway_Disponible" />
+    <bpmn:sequenceFlow id="Flow_Disponible_Oui" name="oui" sourceRef="Gateway_Disponible" targetRef="Task_EnregistrerCommande">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${disponible}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_Disponible_Non" name="non" sourceRef="Gateway_Disponible" targetRef="EndEvent_StockInsuffisant">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${!disponible}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_Enregistrer_Valider" sourceRef="Task_EnregistrerCommande" targetRef="Task_ValiderCommande" />
+    <bpmn:sequenceFlow id="Flow_Valider_Gateway" sourceRef="Task_ValiderCommande" targetRef="Gateway_Validee" />
+    <bpmn:sequenceFlow id="Flow_Validee_Oui" name="oui" sourceRef="Gateway_Validee" targetRef="Task_ConfirmerCommande">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${approuvee}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_Validee_Non" name="non" sourceRef="Gateway_Validee" targetRef="Task_AnnulerCommande">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">${!approuvee}</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_Confirmer_Expedier" sourceRef="Task_ConfirmerCommande" targetRef="Task_ExpedierCommande" />
+    <bpmn:sequenceFlow id="Flow_Expedier_Fin" sourceRef="Task_ExpedierCommande" targetRef="EndEvent_Expediee" />
+    <bpmn:sequenceFlow id="Flow_Annuler_Fin" sourceRef="Task_AnnulerCommande" targetRef="EndEvent_Annulee" />
+    <bpmn:sequenceFlow id="Flow_ErreurVerification" sourceRef="Boundary_ErreurVerification" targetRef="EndEvent_RefuseeService" />
+    <bpmn:sequenceFlow id="Flow_ErreurEnregistrement" sourceRef="Boundary_ErreurEnregistrement" targetRef="EndEvent_RefuseeService" />
+  </bpmn:process>
+
+  <!-- ============================ Diagramme ============================ -->
+  <bpmndi:BPMNDiagram id="Diagram_TraitementCommande">
+    <bpmndi:BPMNPlane id="Plane_TraitementCommande" bpmnElement="traitement-commande">
+
+      <bpmndi:BPMNShape id="Shape_Start" bpmnElement="StartEvent_Commande">
+        <dc:Bounds x="152" y="182" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="125" y="225" width="90" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Verifier" bpmnElement="Task_VerifierDisponibilite">
+        <dc:Bounds x="240" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_GatewayDispo" bpmnElement="Gateway_Disponible" isMarkerVisible="true">
+        <dc:Bounds x="395" y="175" width="50" height="50" />
+        <bpmndi:BPMNLabel><dc:Bounds x="440" y="225" width="70" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_EndStock" bpmnElement="EndEvent_StockInsuffisant">
+        <dc:Bounds x="402" y="302" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="370" y="345" width="100" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Enregistrer" bpmnElement="Task_EnregistrerCommande">
+        <dc:Bounds x="500" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Valider" bpmnElement="Task_ValiderCommande">
+        <dc:Bounds x="660" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_GatewayValidee" bpmnElement="Gateway_Validee" isMarkerVisible="true">
+        <dc:Bounds x="815" y="175" width="50" height="50" />
+        <bpmndi:BPMNLabel><dc:Bounds x="806" y="145" width="68" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Confirmer" bpmnElement="Task_ConfirmerCommande">
+        <dc:Bounds x="920" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Expedier" bpmnElement="Task_ExpedierCommande">
+        <dc:Bounds x="1080" y="160" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_EndExpediee" bpmnElement="EndEvent_Expediee">
+        <dc:Bounds x="1242" y="182" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1215" y="225" width="90" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Annuler" bpmnElement="Task_AnnulerCommande">
+        <dc:Bounds x="920" y="290" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_EndAnnulee" bpmnElement="EndEvent_Annulee">
+        <dc:Bounds x="1082" y="312" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="1055" y="355" width="90" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_EndRefuseeService" bpmnElement="EndEvent_RefuseeService">
+        <dc:Bounds x="402" y="52" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="370" y="22" width="100" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_BoundaryVerifier" bpmnElement="Boundary_ErreurVerification">
+        <dc:Bounds x="272" y="142" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="200" y="120" width="70" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_BoundaryEnregistrer" bpmnElement="Boundary_ErreurEnregistrement">
+        <dc:Bounds x="532" y="142" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="570" y="120" width="70" height="27" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+
+      <bpmndi:BPMNEdge id="Edge_Start_Verifier" bpmnElement="Flow_Start_Verifier">
+        <di:waypoint x="188" y="200" /><di:waypoint x="240" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Verifier_Gateway" bpmnElement="Flow_Verifier_Gateway">
+        <di:waypoint x="340" y="200" /><di:waypoint x="395" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Disponible_Oui" bpmnElement="Flow_Disponible_Oui">
+        <di:waypoint x="445" y="200" /><di:waypoint x="500" y="200" />
+        <bpmndi:BPMNLabel><dc:Bounds x="463" y="182" width="18" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Disponible_Non" bpmnElement="Flow_Disponible_Non">
+        <di:waypoint x="420" y="225" /><di:waypoint x="420" y="302" />
+        <bpmndi:BPMNLabel><dc:Bounds x="426" y="260" width="20" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Enregistrer_Valider" bpmnElement="Flow_Enregistrer_Valider">
+        <di:waypoint x="600" y="200" /><di:waypoint x="660" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Valider_Gateway" bpmnElement="Flow_Valider_Gateway">
+        <di:waypoint x="760" y="200" /><di:waypoint x="815" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Validee_Oui" bpmnElement="Flow_Validee_Oui">
+        <di:waypoint x="865" y="200" /><di:waypoint x="920" y="200" />
+        <bpmndi:BPMNLabel><dc:Bounds x="883" y="182" width="18" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Validee_Non" bpmnElement="Flow_Validee_Non">
+        <di:waypoint x="840" y="225" /><di:waypoint x="840" y="330" /><di:waypoint x="920" y="330" />
+        <bpmndi:BPMNLabel><dc:Bounds x="846" y="270" width="20" height="14" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Confirmer_Expedier" bpmnElement="Flow_Confirmer_Expedier">
+        <di:waypoint x="1020" y="200" /><di:waypoint x="1080" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Expedier_Fin" bpmnElement="Flow_Expedier_Fin">
+        <di:waypoint x="1180" y="200" /><di:waypoint x="1242" y="200" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Annuler_Fin" bpmnElement="Flow_Annuler_Fin">
+        <di:waypoint x="1020" y="330" /><di:waypoint x="1082" y="330" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_ErreurVerification" bpmnElement="Flow_ErreurVerification">
+        <di:waypoint x="290" y="142" /><di:waypoint x="290" y="70" /><di:waypoint x="402" y="70" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_ErreurEnregistrement" bpmnElement="Flow_ErreurEnregistrement">
+        <di:waypoint x="550" y="142" /><di:waypoint x="550" y="70" /><di:waypoint x="438" y="70" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>
